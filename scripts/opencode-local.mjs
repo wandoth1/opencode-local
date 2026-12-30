@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync, statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { homedir } from "node:os"
 import path from "node:path"
@@ -14,14 +14,13 @@ if (process.versions.bun) {
 const cwd = process.cwd()
 const bunName = process.platform === "win32" ? "bun.exe" : "bun"
 
-function isWithinOrAncestor(candidateDir, targetDir) {
-  const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p))
-  const c = norm(candidateDir)
-  const t = norm(targetDir)
-  if (c === t) return true
-  const relCT = path.relative(c, t)
-  const relTC = path.relative(t, c)
-  return (!relCT.startsWith("..") && !path.isAbsolute(relCT)) || (!relTC.startsWith("..") && !path.isAbsolute(relTC))
+function isRegularExecutable(candidate) {
+  try {
+    if (!existsSync(candidate)) return false
+    return statSync(realpathSync(candidate)).isFile()
+  } catch {
+    return false
+  }
 }
 
 function resolveBunExecutable() {
@@ -39,19 +38,13 @@ function resolveBunExecutable() {
       : []),
   ]
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
-  }
-  const pathDirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
-  for (const dir of pathDirs) {
-    if (!path.isAbsolute(dir) || isWithinOrAncestor(dir, cwd)) continue
-    const candidate = path.join(dir, bunName)
-    if (existsSync(candidate)) return candidate
+    if (isRegularExecutable(candidate)) return candidate
   }
   return candidates[0]
 }
 
 const executable = resolveBunExecutable()
-if (!existsSync(executable)) {
+if (!isRegularExecutable(executable)) {
   console.error(`Could not find Bun at "${executable}". Install Bun 1.3.14 or set OPENCODE_BUN to its trusted absolute path.`)
   process.exit(1)
 }
@@ -123,8 +116,9 @@ child.on("close", (code, signal) => {
   process.exitCode = code ?? (signal ? 130 : 1)
 })
 if (process.platform === "win32") {
-  // On Windows the console delivers CTRL_C_EVENT to the child directly; killing it
-  // immediately with SIGINT can cut SQLite/snapshot shutdown short.
+  // On Windows the console delivers CTRL_C_EVENT to the child directly.
+  // Keep the launcher alive so the child can finish SQLite/snapshot shutdown.
+  process.on("SIGINT", () => {})
   process.on("SIGTERM", () => child.kill("SIGTERM"))
 } else {
   for (const signal of ["SIGINT", "SIGTERM"]) {

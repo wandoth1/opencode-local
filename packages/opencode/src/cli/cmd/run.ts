@@ -217,6 +217,11 @@ export const RunCommand = effectCmd({
         type: "boolean",
         describe: "show thinking blocks",
       })
+      .option("stdin", {
+        type: "boolean",
+        default: true,
+        describe: "read piped stdin when non-TTY (use --no-stdin to disable)",
+      })
       .option("mini", {
         type: "boolean",
         hidden: true,
@@ -413,43 +418,7 @@ export const RunCommand = effectCmd({
         }
       }
 
-      const piped = process.stdin.isTTY
-        ? undefined
-        : await (async () => {
-            // When a prompt or command is already supplied positionally, do not block
-            // forever on an open empty pipe (common in PowerShell / automated runners).
-            const hasPositional = message.trim().length > 0 || Boolean(args.command)
-            if (!hasPositional) return await Bun.stdin.text()
-            return await new Promise<string | undefined>((resolve) => {
-              const chunks: Buffer[] = []
-              let settled = false
-              const finish = (value: string | undefined) => {
-                if (settled) return
-                settled = true
-                clearTimeout(timer)
-                process.stdin.off("data", onData)
-                process.stdin.off("end", onEnd)
-                process.stdin.off("error", onErr)
-                resolve(value)
-              }
-              const onData = (chunk: Buffer | string) => {
-                clearTimeout(timer)
-                chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk)
-              }
-              const onEnd = () => finish(chunks.length ? Buffer.concat(chunks).toString("utf8") : undefined)
-              const onErr = () => finish(undefined)
-              const timer = setTimeout(() => {
-                if (chunks.length === 0) {
-                  process.stdin.pause()
-                  finish(undefined)
-                }
-              }, 50)
-              process.stdin.on("data", onData)
-              process.stdin.on("end", onEnd)
-              process.stdin.on("error", onErr)
-              process.stdin.resume()
-            })
-          })()
+      const piped = process.stdin.isTTY || args.stdin === false ? undefined : await Bun.stdin.text()
       message = resolveRunInput(message, piped) ?? ""
       const initialInput = resolveRunInput(rawMessage, piped)
 
@@ -1033,6 +1002,7 @@ export async function runMini(input: MiniCommandInput) {
     port: undefined,
     variant: undefined,
     thinking: undefined,
+    stdin: true,
     mini: true,
     interactive: false,
     replay: input.replay ?? true,

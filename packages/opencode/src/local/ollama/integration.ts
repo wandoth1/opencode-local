@@ -190,13 +190,14 @@ export async function discoverOllama(
     const loadedMatch = running.find((entry) => (entry.model || entry.name) === id &&
       (!item.tag.digest || !entry.digest || item.tag.digest === entry.digest))
     const loadedCtx = finitePositive(loadedMatch?.context_length)
+    const configuredCtx = settings.numCtx ?? integer(custom.limit?.context) ?? configuredContextLength(item.show?.parameters)
     const minViableCtx = flag("OPENCODE_LOCAL_LEAN", false) ? 16384 : 24576
     const reusedCtx =
       dependencies.reuseLoadedContext &&
       !settings.numCtx &&
       !integer(custom.limit?.context) &&
       loadedCtx !== undefined &&
-      loadedCtx >= minViableCtx
+      (configuredCtx !== undefined ? loadedCtx >= configuredCtx : loadedCtx >= minViableCtx)
         ? loadedCtx
         : undefined
     const built = buildOllamaModel(item, {
@@ -235,6 +236,42 @@ export async function discoverOllama(
   }
 }
 
+export function collectLazyOllamaModelIds(config: LocalConfig, argv: string[] = process.argv): string[] | undefined {
+  const ids = new Set<string>()
+  const add = (value: unknown) => {
+    if (typeof value !== "string") return
+    const trimmed = value.trim()
+    if (!trimmed) return
+    if (trimmed.startsWith("ollama/")) ids.add(trimmed.slice(7))
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === "--") break
+    if (arg === "--model" || arg === "-m") {
+      add(argv[i + 1])
+      i++
+      continue
+    }
+    if (arg.startsWith("--model=")) {
+      add(arg.slice("--model=".length))
+      continue
+    }
+    if (arg.startsWith("-m=")) {
+      add(arg.slice("-m=".length))
+      continue
+    }
+  }
+  add(config.model)
+  add((config as unknown as Json).small_model)
+  const agents = object((config as unknown as Json).agent)
+  if (agents) {
+    for (const entry of Object.values(agents)) {
+      add(object(entry)?.model)
+    }
+  }
+  return ids.size > 0 ? [...ids] : undefined
+}
+
 export async function configureOllama(config: LocalConfig, trustedConfig: LocalConfig = {}, dependencies: OllamaDependencies = {}) {
   const mutable = config as unknown as Json
   if (!Object.hasOwn(config, originalProvider)) {
@@ -250,19 +287,16 @@ export async function configureOllama(config: LocalConfig, trustedConfig: LocalC
   try {
     const settings = resolveOllamaSettings(config, trustedConfig)
     const isRunOrLean = flag("OPENCODE_LOCAL_LEAN", false) || process.argv.includes("run")
-    const cliModelIdx = process.argv.findIndex((a) => a === "--model" || a === "-m")
-    const cliModel = cliModelIdx >= 0 ? process.argv[cliModelIdx + 1] : undefined
-    const explicitModel = cliModel ?? (typeof config.model === "string" ? config.model : undefined)
     const lazyIds =
       dependencies.onlyModelIds ??
-      (isRunOrLean && flag("OPENCODE_OLLAMA_LAZY_DISCOVERY", true) && explicitModel?.startsWith("ollama/")
-        ? [explicitModel.slice(7)]
+      (isRunOrLean && flag("OPENCODE_OLLAMA_LAZY_DISCOVERY", false)
+        ? collectLazyOllamaModelIds(config, process.argv)
         : undefined)
     snapshot = await discoverOllama(config, settings, {
       ...dependencies,
       includeHardware: dependencies.includeHardware ?? Boolean(dependencies.hardware),
       onlyModelIds: lazyIds,
-      reuseLoadedContext: dependencies.reuseLoadedContext ?? flag("OPENCODE_OLLAMA_REUSE_LOADED_CTX", isLoopbackOllamaHost(settings.host)),
+      reuseLoadedContext: dependencies.reuseLoadedContext ?? flag("OPENCODE_OLLAMA_REUSE_LOADED_CTX", false),
     })
   } catch (error) {
     if (object(mutable.provider)) delete mutable.provider.ollama

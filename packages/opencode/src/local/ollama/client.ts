@@ -228,7 +228,7 @@ export class OllamaClient {
           result.push(await this.describe(tag, deadline))
         } catch {
           // Never advertise guessed capabilities when introspection failed.
-          const label = tag.model || tag.name
+          const label = (tag.model || tag.name).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 128)
           this.warnings.push(`Model "${label}" was omitted because /api/show failed or timed out. Increase discoveryTimeoutMs or inspect it explicitly.`)
         }
       }

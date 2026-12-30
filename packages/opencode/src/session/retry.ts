@@ -87,10 +87,10 @@ export function retryable(error: Err, provider: string) {
   if (SessionV1.APIError.isInstance(error)) {
     const status = error.data.statusCode
     // Terminal local Ollama failures (OOM, runner crash, unreachable loopback)
-    // should fail fast instead of crash-looping 5 times with exponential backoff.
+    // arrive as 500/502 (marked retryable by the SDK), so fail fast instead of
+    // crash-looping 5 times with exponential backoff.
     if (
       provider === "ollama" &&
-      !error.data.isRetryable &&
       /(?:Ollama could not allocate enough memory|The Ollama model runner stopped unexpectedly|Ollama connection failed)/i.test(
         error.data.message,
       )
