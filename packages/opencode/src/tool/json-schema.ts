@@ -4,20 +4,30 @@ import type * as Tool from "./tool"
 
 type JsonObject = Record<string, unknown>
 const cache = new WeakMap<Schema.Top, JSONSchema7>()
+const leanCache = new WeakMap<Schema.Top, JSONSchema7>()
+
+function isLeanSchemaMode() {
+  return ["1", "true", "yes", "on"].includes((process.env.OPENCODE_LOCAL_LEAN ?? "").trim().toLowerCase())
+}
 
 export function fromSchema(schema: Schema.Top): JSONSchema7 {
-  const cached = cache.get(schema)
+  const lean = isLeanSchemaMode()
+  const store = lean ? leanCache : cache
+  const cached = store.get(schema)
   if (cached) return cached
 
   const document = Schema.toJsonSchemaDocument(schema, { additionalProperties: true })
-  const result = normalize({
-    $schema: JsonSchema.META_SCHEMA_URI_DRAFT_2020_12,
-    ...document.schema,
-    ...(Object.keys(document.definitions).length > 0 ? { $defs: document.definitions } : {}),
-  })
+  const result = normalize(
+    {
+      ...(lean ? {} : { $schema: JsonSchema.META_SCHEMA_URI_DRAFT_2020_12 }),
+      ...document.schema,
+      ...(Object.keys(document.definitions).length > 0 ? { $defs: document.definitions } : {}),
+    },
+    { lean },
+  )
   const inlined = dropDefinitionsIfResolved(inlineLocalReferences(result))
   if (!isJsonSchema(inlined)) throw new Error("tool JSON Schema helper produced a non-schema value")
-  cache.set(schema, inlined)
+  store.set(schema, inlined)
   return inlined
 }
 
@@ -25,8 +35,8 @@ export function fromTool(tool: Tool.Def): JSONSchema7 {
   return tool.jsonSchema ?? fromSchema(tool.parameters as Schema.Top)
 }
 
-function normalize(value: unknown, options: { stripNull?: boolean } = {}): unknown {
-  if (Array.isArray(value)) return value.map((item) => normalize(item))
+function normalize(value: unknown, options: { stripNull?: boolean; lean?: boolean } = {}): unknown {
+  if (Array.isArray(value)) return value.map((item) => normalize(item, { lean: options.lean }))
   if (!isRecord(value)) return value
 
   const required = Array.isArray(value.required)
@@ -39,10 +49,10 @@ function normalize(value: unknown, options: { stripNull?: boolean } = {}): unkno
         ? Object.fromEntries(
             Object.entries(item).map(([name, property]) => [
               name,
-              normalize(property, { stripNull: !required?.has(name) }),
+              normalize(property, { stripNull: !required?.has(name), lean: options.lean }),
             ]),
           )
-        : normalize(item),
+        : normalize(item, { lean: options.lean }),
     ]),
   )
 
@@ -50,7 +60,7 @@ function normalize(value: unknown, options: { stripNull?: boolean } = {}): unkno
 
   if (options.stripNull && Array.isArray(schema.anyOf)) {
     const withoutNull = schema.anyOf.filter((item) => !isRecord(item) || item.type !== "null")
-    if (withoutNull.length !== schema.anyOf.length) return normalize({ ...schema, anyOf: withoutNull })
+    if (withoutNull.length !== schema.anyOf.length) return normalize({ ...schema, anyOf: withoutNull }, { lean: options.lean })
   }
 
   if (Array.isArray(schema.anyOf)) {
@@ -61,26 +71,26 @@ function normalize(value: unknown, options: { stripNull?: boolean } = {}): unkno
     )
     if (number && nonFinite.length === withoutNull.length - 1) {
       const { anyOf: _, ...rest } = schema
-      return normalize({ ...number, ...rest })
+      return normalize({ ...number, ...rest }, { lean: options.lean })
     }
 
     if (isEmptyStructUnion(withoutNull)) {
       const { anyOf: _, ...rest } = schema
-      return normalize({ type: "object", properties: {}, ...rest })
+      return normalize({ type: "object", properties: {}, ...rest }, { lean: options.lean })
     }
 
     if (withoutNull.length === 1 && isRecord(withoutNull[0])) {
       const { anyOf: _, ...rest } = schema
-      return normalize({ ...withoutNull[0], ...rest })
+      return normalize({ ...withoutNull[0], ...rest }, { lean: options.lean })
     }
   }
 
   if (Array.isArray(schema.allOf) && schema.allOf.every(isRecord) && canFlattenAllOf(schema.allOf, schema)) {
     const { allOf, ...rest } = schema
-    return normalize({ ...Object.assign({}, ...allOf), ...rest })
+    return normalize({ ...Object.assign({}, ...allOf), ...rest }, { lean: options.lean })
   }
 
-  if (schema.type === "integer" && schema.maximum === undefined) {
+  if (!options.lean && schema.type === "integer" && schema.maximum === undefined) {
     return { minimum: Number.MIN_SAFE_INTEGER, ...schema, maximum: Number.MAX_SAFE_INTEGER }
   }
 
