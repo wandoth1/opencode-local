@@ -288,8 +288,30 @@ const layer = Layer.effect(
       return codeMode.describeCatalog(tools, Object.keys(yield* mcp.clients()).map(McpCatalog.sanitize))
     })
 
-    const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
+const LEAN_TOOL_IDS = new Set(["invalid", "bash", "read", "edit", "write", "grep", "glob"])
+
+function leanModeEnabled() {
+  return ["1", "true", "yes", "on"].includes((process.env.OPENCODE_LOCAL_LEAN ?? "").trim().toLowerCase())
+}
+
+function leanToolDescription(id: string): string | undefined {
+  if (id === "bash") {
+    return process.platform === "win32"
+      ? "Run a shell command. Use `workdir` instead of `cd`. Windows PowerShell 5.1: chain dependent commands with `; if ($?) { ... }` (not `&&`). Quote paths with spaces."
+      : "Run a shell command. Use `workdir` instead of `cd`. Chain dependent commands with `&&`. Quote paths with spaces."
+  }
+  if (id === "read") return "Read a file (absolute path, optional 1-indexed `offset` and `limit`) or list a directory."
+  if (id === "edit") return "Replace exact `oldString` with `newString` in `filePath` (must be unique unless `replaceAll: true`). Read first."
+  if (id === "write") return "Create or overwrite `filePath` (absolute path) with `content`."
+  if (id === "grep") return "Regex search inside file contents (optional `path` and `include` glob)."
+  if (id === "glob") return "Find files matching a glob `pattern` (omit `path` for cwd)."
+  return undefined
+}
+
+const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
+      const lean = leanModeEnabled()
       const filtered = (yield* all()).filter((tool) => {
+        if (lean && !LEAN_TOOL_IDS.has(tool.id)) return false
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })
         }
@@ -322,13 +344,15 @@ const layer = Layer.effect(
               : undefined
           return {
             id: tool.id,
-            description: [
-              output.description,
-              tool.id === TaskTool.id ? yield* describeTask(input.agent) : undefined,
-              tool.id === "execute" ? codeModeDescription : undefined,
-            ]
-              .filter(Boolean)
-              .join("\n"),
+            description:
+              (lean ? leanToolDescription(tool.id) : undefined) ??
+              [
+                output.description,
+                tool.id === TaskTool.id ? yield* describeTask(input.agent) : undefined,
+                tool.id === "execute" ? codeModeDescription : undefined,
+              ]
+                .filter(Boolean)
+                .join("\n"),
             parameters: output.parameters,
             jsonSchema,
             execute: tool.execute,

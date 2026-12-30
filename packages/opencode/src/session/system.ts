@@ -5,6 +5,7 @@ import { InstanceState } from "@/effect/instance-state"
 
 import PROMPT_ANTHROPIC from "./prompt/anthropic.txt"
 import PROMPT_DEFAULT from "./prompt/default.txt"
+import PROMPT_LOCAL_LEAN from "./prompt/local-lean.txt"
 import PROMPT_BEAST from "./prompt/beast.txt"
 import PROMPT_GEMINI from "./prompt/gemini.txt"
 import PROMPT_GPT from "./prompt/gpt.txt"
@@ -24,7 +25,16 @@ import { Reference } from "@opencode-ai/core/reference"
 import { MCP } from "@/mcp"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 
+function envEnabled(name: string) {
+  return ["1", "true", "yes", "on"].includes((process.env[name] ?? "").trim().toLowerCase())
+}
+
+export function isLeanMode() {
+  return envEnabled("OPENCODE_LOCAL_LEAN")
+}
+
 export function provider(model: Provider.Model) {
+  if (isLeanMode()) return [PROMPT_LOCAL_LEAN]
   if (model.api.id.includes("muse")) {
     const name = model.api.id.includes("muse-glimmer") ? "Muse Glimmer" : "Muse Spark"
     return [PROMPT_META.replaceAll("{{MODEL_NAME}}", name)]
@@ -69,6 +79,11 @@ const layer = Layer.effect(
         const references = yield* Effect.gen(function* () {
           return (yield* (yield* Reference.Service).list()).filter((reference) => reference.description !== undefined)
         }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(ctx.directory) }))))
+        if (isLeanMode()) {
+          return [
+            `Model: ${model.providerID}/${model.api.id}\nCWD: ${ctx.directory}\nRoot: ${ctx.worktree}\nGit: ${ctx.project.vcs === "git" ? "yes" : "no"}\nOS: ${process.platform}\nDate: ${new Date().toISOString().slice(0, 10)}`,
+          ]
+        }
         return [
           [
             `You are powered by the model named ${model.api.id}. The exact model ID is ${model.providerID}/${model.api.id}`,
@@ -103,6 +118,7 @@ const layer = Layer.effect(
       }),
 
       skills: Effect.fn("SystemPrompt.skills")(function* (agent: Agent.Info) {
+        if (isLeanMode() && !envEnabled("OPENCODE_LOCAL_WITH_SKILLS")) return
         if (Permission.disabled(["skill"], agent.permission).has("skill")) return
 
         const list = yield* skill.available(agent)
@@ -117,6 +133,7 @@ const layer = Layer.effect(
       }),
 
       mcp: Effect.fn("SystemPrompt.mcp")(function* (agent: Agent.Info, permission?: PermissionV1.Ruleset) {
+        if (isLeanMode() && !envEnabled("OPENCODE_LOCAL_WITH_MCP")) return
         const ruleset = Permission.merge(agent.permission, permission ?? [])
         const instructions = (yield* mcp.instructions()).filter(
           (item) => item.tools.length === 0 || Permission.disabled(item.tools, ruleset).size < item.tools.length,
