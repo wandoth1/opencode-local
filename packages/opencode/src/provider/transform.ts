@@ -777,6 +777,7 @@ export function variants(model: Provider.Model): Record<string, Record<string, a
     )
   }
   if (
+    model.providerID === "ollama" ||
     id.includes("deepseek-chat") ||
     id.includes("deepseek-reasoner") ||
     id.includes("deepseek-r1") ||
@@ -1325,6 +1326,9 @@ export function options(input: {
 }
 
 export function smallOptions(model: Provider.Model) {
+  if (model.providerID === "ollama" && model.variants?.none) {
+    return model.variants.none
+  }
   const small = Object.values(model.variants ?? {})[0] ?? {}
   if (
     model.providerID === "openai" ||

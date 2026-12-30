@@ -218,8 +218,11 @@ const layer = Layer.effect(
       if (!ag) return
       const mdl = ag.model
         ? yield* provider.getModel(ag.model.providerID, ag.model.modelID)
-        : ((yield* provider.getSmallModel(input.providerID)) ??
-          (yield* provider.getModel(input.providerID, input.modelID)))
+        : input.providerID === ProviderV2.ID.make("ollama") &&
+            !["1", "true", "yes", "on"].includes((process.env.OPENCODE_OLLAMA_ALLOW_SMALL_MODEL_SWITCH ?? "").toLowerCase())
+          ? yield* provider.getModel(input.providerID, input.modelID)
+          : ((yield* provider.getSmallModel(input.providerID)) ??
+            (yield* provider.getModel(input.providerID, input.modelID)))
       const msgs = onlySubtasks
         ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
         : yield* MessageV2.toModelMessagesEffect(context, mdl)
@@ -1132,7 +1135,13 @@ const layer = Layer.effect(
           }
 
           step++
-          if (step === 1)
+          if (
+            step === 1 &&
+            !(
+              lastUser.model.providerID === ProviderV2.ID.make("ollama") &&
+              !["1", "true", "yes", "on"].includes((process.env.OPENCODE_OLLAMA_ENABLE_TITLE ?? "").toLowerCase())
+            )
+          )
             yield* title({
               session,
               modelID: lastUser.model.modelID,

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process"
+import { existsSync, realpathSync, statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { homedir } from "node:os"
 import path from "node:path"
@@ -10,26 +11,71 @@ if (process.versions.bun) {
   process.exit(1)
 }
 
-const executable = process.env.OPENCODE_BUN || path.join(
-  homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun",
-)
-if (!path.isAbsolute(executable)) {
-  console.error("OPENCODE_BUN must be an absolute path to a trusted Bun executable.")
+const cwd = process.cwd()
+const bunName = process.platform === "win32" ? "bun.exe" : "bun"
+
+function isRegularExecutable(candidate) {
+  try {
+    if (!existsSync(candidate)) return false
+    return statSync(realpathSync(candidate)).isFile()
+  } catch {
+    return false
+  }
+}
+
+function resolveBunExecutable() {
+  if (process.env.OPENCODE_BUN) {
+    if (!path.isAbsolute(process.env.OPENCODE_BUN)) {
+      console.error("OPENCODE_BUN must be an absolute path to a trusted Bun executable.")
+      process.exit(1)
+    }
+    return process.env.OPENCODE_BUN
+  }
+  const candidates = [
+    path.join(homedir(), ".bun", "bin", bunName),
+    ...(process.platform === "win32" && process.env.LOCALAPPDATA
+      ? [path.join(process.env.LOCALAPPDATA, "bun", "bin", bunName)]
+      : []),
+  ]
+  for (const candidate of candidates) {
+    if (isRegularExecutable(candidate)) return candidate
+  }
+  return candidates[0]
+}
+
+const executable = resolveBunExecutable()
+if (!isRegularExecutable(executable)) {
+  console.error(`Could not find Bun at "${executable}". Install Bun 1.3.14 or set OPENCODE_BUN to its trusted absolute path.`)
   process.exit(1)
 }
 
-// Launcher-only switch, consumed here and never passed to the agent. `--low` as the
-// first argument (or OPENCODE_LOCAL_LOW=1) starts with a smaller base prompt for large
-// or partially offloaded local models: skills discovered from other tools' folders
-// (.claude/skills and .agents/skills, in the home directory and inside the project)
-// are not listed. Skills in OpenCode's own locations still load, so a short curated
-// set can be kept there.
-const args = process.argv.slice(2)
-const lowFlag = args[0] === "--low"
-if (lowFlag) args.shift()
-const low = lowFlag || ["1", "true", "yes", "on"].includes((process.env.OPENCODE_LOCAL_LOW ?? "").trim().toLowerCase())
+// Launcher-only switches, consumed here and never passed to the agent.
+// Recognized anywhere before `--` so `run --low ...` works too.
+const rawArgs = process.argv.slice(2)
+const args = []
+let lowFlag = false
+let leanFlag = false
+let pastDashDash = false
+for (const arg of rawArgs) {
+  if (arg === "--") {
+    pastDashDash = true
+    args.push(arg)
+    continue
+  }
+  if (!pastDashDash && arg === "--low") {
+    lowFlag = true
+    continue
+  }
+  if (!pastDashDash && (arg === "--lean" || arg === "--ultra-low")) {
+    leanFlag = true
+    continue
+  }
+  args.push(arg)
+}
+const envFlag = (name) => ["1", "true", "yes", "on"].includes((process.env[name] ?? "").trim().toLowerCase())
+const lean = leanFlag || envFlag("OPENCODE_LOCAL_LEAN")
+const low = lowFlag || lean || envFlag("OPENCODE_LOCAL_LOW")
 
-const cwd = process.cwd()
 const entry = fileURLToPath(new URL("../packages/opencode/src/index.ts", import.meta.url))
 // Resolve the conditional Bun export inside Bun, not through Node's resolver.
 const preload = fileURLToPath(new URL("../packages/opencode/script/local-preload.ts", import.meta.url))
@@ -41,6 +87,10 @@ const environment = Object.fromEntries(
 // inherited PWD; carrying the parent's value can select the wrong project.
 environment.PWD = cwd
 if (low) environment.OPENCODE_DISABLE_EXTERNAL_SKILLS = "1"
+if (lean) {
+  environment.OPENCODE_LOCAL_LEAN = "1"
+  environment.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT = "1"
+}
 
 const child = spawn(executable, [
   "run",
@@ -59,12 +109,19 @@ const child = spawn(executable, [
   env: environment,
 })
 child.on("error", () => {
-  console.error("Could not start Bun from its user installation. Install Bun 1.3.14 or set OPENCODE_BUN to its trusted absolute path.")
+  console.error(`Could not start Bun from "${executable}". Install Bun 1.3.14 or set OPENCODE_BUN to its trusted absolute path.`)
   process.exitCode = 1
 })
 child.on("close", (code, signal) => {
   process.exitCode = code ?? (signal ? 130 : 1)
 })
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => child.kill(signal))
+if (process.platform === "win32") {
+  // On Windows the console delivers CTRL_C_EVENT to the child directly.
+  // Keep the launcher alive so the child can finish SQLite/snapshot shutdown.
+  process.on("SIGINT", () => {})
+  process.on("SIGTERM", () => child.kill("SIGTERM"))
+} else {
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => child.kill(signal))
+  }
 }

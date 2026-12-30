@@ -217,6 +217,11 @@ export const RunCommand = effectCmd({
         type: "boolean",
         describe: "show thinking blocks",
       })
+      .option("stdin", {
+        type: "boolean",
+        default: true,
+        describe: "read piped stdin when non-TTY (use --no-stdin to disable)",
+      })
       .option("mini", {
         type: "boolean",
         hidden: true,
@@ -413,7 +418,7 @@ export const RunCommand = effectCmd({
         }
       }
 
-      const piped = process.stdin.isTTY ? undefined : await Bun.stdin.text()
+      const piped = process.stdin.isTTY || args.stdin === false ? undefined : await Bun.stdin.text()
       message = resolveRunInput(message, piped) ?? ""
       const initialInput = resolveRunInput(rawMessage, piped)
 
@@ -997,6 +1002,7 @@ export async function runMini(input: MiniCommandInput) {
     port: undefined,
     variant: undefined,
     thinking: undefined,
+    stdin: true,
     mini: true,
     interactive: false,
     replay: input.replay ?? true,

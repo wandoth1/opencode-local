@@ -218,7 +218,7 @@ export class OllamaClient {
   async discover(concurrency = 4, selected?: OllamaTagModel[]): Promise<OllamaDiscoveryModel[]> {
     const tags = selected ?? await this.tags()
     const result: OllamaDiscoveryModel[] = []
-    const deadline = signalWithTimeout(15000)
+    const deadline = signalWithTimeout(Math.max(15000, this.timeout * 2))
     let cursor = 0
     const worker = async () => {
       while (cursor < tags.length) {
@@ -228,7 +228,8 @@ export class OllamaClient {
           result.push(await this.describe(tag, deadline))
         } catch {
           // Never advertise guessed capabilities when introspection failed.
-          this.warnings.push("A model was omitted because /api/show failed or timed out. Increase discoveryTimeoutMs or inspect it explicitly.")
+          const label = (tag.model || tag.name).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 128)
+          this.warnings.push(`Model "${label}" was omitted because /api/show failed or timed out. Increase discoveryTimeoutMs or inspect it explicitly.`)
         }
       }
     }

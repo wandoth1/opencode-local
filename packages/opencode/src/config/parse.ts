@@ -32,11 +32,32 @@ export function jsonc(text: string, filepath: string): unknown {
   return data
 }
 
+const warnedV2Providers = new Set<string>()
+
 export function schema<S extends EffectSchema.Decoder<unknown, never>>(
   schema: S,
   data: unknown,
   source: string,
 ): DeepMutable<S["Type"]> {
+  if (
+    data &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    "providers" in data &&
+    (data as Record<string, unknown>).providers &&
+    typeof (data as Record<string, unknown>).providers === "object" &&
+    !(
+      "provider" in data &&
+      (data as Record<string, unknown>).provider &&
+      typeof (data as Record<string, unknown>).provider === "object"
+    ) &&
+    !warnedV2Providers.has(source)
+  ) {
+    warnedV2Providers.add(source)
+    console.warn(
+      `OpenCode Local: "${source}" contains v2 "providers" config which is ignored by this v1.18 fork. Use "provider.ollama.options" (singular) for local settings.`,
+    )
+  }
   const decoded = EffectSchema.decodeUnknownExit(schema)(data, {
     errors: "all",
     onExcessProperty: "ignore",
