@@ -37,6 +37,18 @@ export function schema<S extends EffectSchema.Decoder<unknown, never>>(
   data: unknown,
   source: string,
 ): DeepMutable<S["Type"]> {
+  if (
+    data &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    "providers" in data &&
+    (data as Record<string, unknown>).providers &&
+    typeof (data as Record<string, unknown>).providers === "object"
+  ) {
+    console.warn(
+      `OpenCode Local: "${source}" contains v2 "providers" config which is ignored by this v1.18 fork. Use "provider.ollama.options" (singular) for local settings.`,
+    )
+  }
   const decoded = EffectSchema.decodeUnknownExit(schema)(data, {
     errors: "all",
     onExcessProperty: "ignore",

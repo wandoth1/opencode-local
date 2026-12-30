@@ -86,6 +86,16 @@ export function retryable(error: Err, provider: string) {
   if (SessionV1.ContextOverflowError.isInstance(error)) return undefined
   if (SessionV1.APIError.isInstance(error)) {
     const status = error.data.statusCode
+    // Terminal local Ollama failures (OOM, runner crash, unreachable loopback)
+    // should fail fast instead of crash-looping 5 times with exponential backoff.
+    if (
+      provider === "ollama" &&
+      !error.data.isRetryable &&
+      /(?:Ollama could not allocate enough memory|The Ollama model runner stopped unexpectedly|Ollama connection failed)/i.test(
+        error.data.message,
+      )
+    )
+      return undefined
     // 5xx errors are transient server failures and should always be retried,
     // even when the provider SDK doesn't explicitly mark them as retryable.
     if (

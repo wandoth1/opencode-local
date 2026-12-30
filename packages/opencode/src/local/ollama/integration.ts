@@ -43,7 +43,13 @@ export interface OllamaIntegrationSnapshot {
   warnings?: string[]
 }
 export interface OllamaOverrides { host?: string; numCtx?: number }
-export interface OllamaDependencies { fetch?: FetchLike; hardware?: () => HardwareSnapshot }
+export interface OllamaDependencies {
+  fetch?: FetchLike
+  hardware?: () => HardwareSnapshot
+  includeHardware?: boolean
+  onlyModelIds?: string[]
+  reuseLoadedContext?: boolean
+}
 
 function provider(config: LocalConfig): Json { return object(object(config.provider)?.ollama) ?? {} }
 function options(config: LocalConfig): Json { return object(provider(config).options) ?? {} }
@@ -151,7 +157,16 @@ export async function discoverOllama(
   // report success using models belonging to a different or unreachable daemon.
   let discovered: OllamaDiscoveryModel[] = []
   try {
-    if (settings.autoDiscover) discovered = await client.discover()
+    if (settings.autoDiscover) {
+      if (dependencies.onlyModelIds?.length) {
+        const wanted = new Set(dependencies.onlyModelIds)
+        const tags = (await client.tags()).filter((tag) => wanted.has(tag.model || tag.name))
+        if (tags.length) discovered = await client.discover(4, tags)
+        else discovered = await client.discover()
+      } else {
+        discovered = await client.discover()
+      }
+    }
   } catch (error) {
     if (strict) throw error
     return undefined
@@ -162,18 +177,33 @@ export async function discoverOllama(
   const [runningResult, versionResult] = await Promise.allSettled([client.running(), client.version()])
   const running = runningResult.status === "fulfilled" ? runningResult.value : []
   const version = versionResult.status === "fulfilled" ? versionResult.value : undefined
-  const hardware = isLoopbackOllamaHost(settings.host) ? (dependencies.hardware ?? detectHardware)() : { ...remoteHardware, nvidiaGpus: [] }
+  const shouldDetectHardware = dependencies.includeHardware ?? true
+  const hardware = shouldDetectHardware && isLoopbackOllamaHost(settings.host)
+    ? (dependencies.hardware ?? detectHardware)()
+    : { ...remoteHardware, nvidiaGpus: [] }
   const models: Record<string, OllamaProviderModel> = Object.create(null)
   const profiles: Record<string, LocalModelProfile> = Object.create(null)
   for (const item of chat) {
     const id = item.metadata.id
     if (!id || id.length > 256 || /[\x00-\x1f\x7f]/.test(id)) continue
     const custom = manual[id] ?? {}
+    const loadedMatch = running.find((entry) => (entry.model || entry.name) === id &&
+      (!item.tag.digest || !entry.digest || item.tag.digest === entry.digest))
+    const loadedCtx = finitePositive(loadedMatch?.context_length)
+    const minViableCtx = flag("OPENCODE_LOCAL_LEAN", false) ? 16384 : 24576
+    const reusedCtx =
+      dependencies.reuseLoadedContext &&
+      !settings.numCtx &&
+      !integer(custom.limit?.context) &&
+      loadedCtx !== undefined &&
+      loadedCtx >= minViableCtx
+        ? loadedCtx
+        : undefined
     const built = buildOllamaModel(item, {
       openAIBaseURL: client.openAIBaseURL,
       hardware,
       running,
-      requestedContextTokens: settings.numCtx ?? integer(custom.limit?.context) ?? configuredContextLength(item.show?.parameters),
+      requestedContextTokens: settings.numCtx ?? integer(custom.limit?.context) ?? reusedCtx ?? configuredContextLength(item.show?.parameters),
       kvCacheBytesPerElement: settings.kvCacheBytesPerElement,
       forceToolCall: boolean(custom.tool_call) ?? settings.forceToolCall,
       forceReasoning: boolean(custom.reasoning) ?? settings.forceReasoning,
@@ -219,7 +249,21 @@ export async function configureOllama(config: LocalConfig, trustedConfig: LocalC
   let snapshot: OllamaIntegrationSnapshot | undefined
   try {
     const settings = resolveOllamaSettings(config, trustedConfig)
-    snapshot = await discoverOllama(config, settings, dependencies)
+    const isRunOrLean = flag("OPENCODE_LOCAL_LEAN", false) || process.argv.includes("run")
+    const cliModelIdx = process.argv.findIndex((a) => a === "--model" || a === "-m")
+    const cliModel = cliModelIdx >= 0 ? process.argv[cliModelIdx + 1] : undefined
+    const explicitModel = cliModel ?? (typeof config.model === "string" ? config.model : undefined)
+    const lazyIds =
+      dependencies.onlyModelIds ??
+      (isRunOrLean && flag("OPENCODE_OLLAMA_LAZY_DISCOVERY", true) && explicitModel?.startsWith("ollama/")
+        ? [explicitModel.slice(7)]
+        : undefined)
+    snapshot = await discoverOllama(config, settings, {
+      ...dependencies,
+      includeHardware: dependencies.includeHardware ?? Boolean(dependencies.hardware),
+      onlyModelIds: lazyIds,
+      reuseLoadedContext: dependencies.reuseLoadedContext ?? flag("OPENCODE_OLLAMA_REUSE_LOADED_CTX", isLoopbackOllamaHost(settings.host)),
+    })
   } catch (error) {
     if (object(mutable.provider)) delete mutable.provider.ollama
     if (error instanceof LocalRuntimeError) throw error
