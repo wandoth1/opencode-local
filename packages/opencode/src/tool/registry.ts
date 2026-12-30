@@ -53,7 +53,36 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { MCP } from "@/mcp"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { Shell } from "@opencode-ai/core/shell"
 import { McpCatalog } from "@/mcp/catalog"
+import { isLeanMode, leanSkillsEnabled } from "@/session/system"
+
+const LEAN_TOOL_IDS = new Set(["invalid", "bash", "read", "edit", "write", "grep", "glob"])
+
+export function leanToolDescription(id: string, shellName?: string): string | undefined {
+  if (id === "bash") {
+    if (shellName === "powershell") {
+      return "Run a command in Windows PowerShell 5.1. Use `workdir` instead of `cd`. Chain dependent commands with `; if ($?) { ... }` (not `&&`). Quote paths with spaces."
+    }
+    if (shellName === "pwsh") {
+      return "Run a command in PowerShell 7+. Use `workdir` instead of `cd`. Chain dependent commands with `&&`. Quote paths with spaces."
+    }
+    if (shellName === "cmd") {
+      return "Run a command in cmd.exe. Use `workdir` instead of `cd`. Chain dependent commands with `&&`. Quote paths with spaces."
+    }
+    return "Run a shell command. Use `workdir` instead of `cd`. Chain dependent commands with `&&`. Quote paths with spaces."
+  }
+  if (id === "read") return "Read a file (absolute path, optional 1-indexed `offset` and `limit`) or list a directory."
+  if (id === "edit") return "Replace exact `oldString` with `newString` in `filePath` (must be unique unless `replaceAll: true`). Read first."
+  if (id === "write") return "Create or overwrite `filePath` (absolute path) with `content`."
+  if (id === "grep") return "Regex search inside file contents (optional `path` and `include` glob)."
+  if (id === "glob") return "Find files matching a glob `pattern` (omit `path` for cwd)."
+  return undefined
+}
+
+export function isLeanToolAllowed(id: string, options: { withSkills?: boolean } = {}) {
+  return LEAN_TOOL_IDS.has(id) || (Boolean(options.withSkills) && id === SkillTool.id)
+}
 
 export function webSearchEnabled(providerID: ProviderV2.ID, flags = { exa: false, parallel: false }) {
   return (
@@ -288,30 +317,12 @@ const layer = Layer.effect(
       return codeMode.describeCatalog(tools, Object.keys(yield* mcp.clients()).map(McpCatalog.sanitize))
     })
 
-const LEAN_TOOL_IDS = new Set(["invalid", "bash", "read", "edit", "write", "grep", "glob"])
-
-function leanModeEnabled() {
-  return ["1", "true", "yes", "on"].includes((process.env.OPENCODE_LOCAL_LEAN ?? "").trim().toLowerCase())
-}
-
-function leanToolDescription(id: string): string | undefined {
-  if (id === "bash") {
-    return process.platform === "win32"
-      ? "Run a shell command. Use `workdir` instead of `cd`. Windows PowerShell 5.1: chain dependent commands with `; if ($?) { ... }` (not `&&`). Quote paths with spaces."
-      : "Run a shell command. Use `workdir` instead of `cd`. Chain dependent commands with `&&`. Quote paths with spaces."
-  }
-  if (id === "read") return "Read a file (absolute path, optional 1-indexed `offset` and `limit`) or list a directory."
-  if (id === "edit") return "Replace exact `oldString` with `newString` in `filePath` (must be unique unless `replaceAll: true`). Read first."
-  if (id === "write") return "Create or overwrite `filePath` (absolute path) with `content`."
-  if (id === "grep") return "Regex search inside file contents (optional `path` and `include` glob)."
-  if (id === "glob") return "Find files matching a glob `pattern` (omit `path` for cwd)."
-  return undefined
-}
-
-const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
-      const lean = leanModeEnabled()
+    const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
+      const lean = isLeanMode()
+      const withSkills = lean && leanSkillsEnabled()
+      const shellName = lean ? Shell.name(Shell.acceptable((yield* config.get()).shell)) : undefined
       const filtered = (yield* all()).filter((tool) => {
-        if (lean && !LEAN_TOOL_IDS.has(tool.id)) return false
+        if (lean && !isLeanToolAllowed(tool.id, { withSkills })) return false
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })
         }
@@ -345,7 +356,7 @@ const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (inp
           return {
             id: tool.id,
             description:
-              (lean ? leanToolDescription(tool.id) : undefined) ??
+              (lean ? leanToolDescription(tool.id, shellName) : undefined) ??
               [
                 output.description,
                 tool.id === TaskTool.id ? yield* describeTask(input.agent) : undefined,

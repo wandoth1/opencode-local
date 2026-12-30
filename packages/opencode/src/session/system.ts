@@ -33,6 +33,14 @@ export function isLeanMode() {
   return envEnabled("OPENCODE_LOCAL_LEAN")
 }
 
+export function leanSkillsEnabled() {
+  return envEnabled("OPENCODE_LOCAL_WITH_SKILLS")
+}
+
+export function leanMcpEnabled() {
+  return envEnabled("OPENCODE_LOCAL_WITH_MCP")
+}
+
 export function provider(model: Provider.Model) {
   if (isLeanMode()) return [PROMPT_LOCAL_LEAN]
   if (model.api.id.includes("muse")) {
@@ -118,7 +126,7 @@ const layer = Layer.effect(
       }),
 
       skills: Effect.fn("SystemPrompt.skills")(function* (agent: Agent.Info) {
-        if (isLeanMode() && !envEnabled("OPENCODE_LOCAL_WITH_SKILLS")) return
+        if (isLeanMode() && !leanSkillsEnabled()) return
         if (Permission.disabled(["skill"], agent.permission).has("skill")) return
 
         const list = yield* skill.available(agent)
@@ -133,7 +141,7 @@ const layer = Layer.effect(
       }),
 
       mcp: Effect.fn("SystemPrompt.mcp")(function* (agent: Agent.Info, permission?: PermissionV1.Ruleset) {
-        if (isLeanMode() && !envEnabled("OPENCODE_LOCAL_WITH_MCP")) return
+        if (isLeanMode() && !leanMcpEnabled()) return
         const ruleset = Permission.merge(agent.permission, permission ?? [])
         const instructions = (yield* mcp.instructions()).filter(
           (item) => item.tools.length === 0 || Permission.disabled(item.tools, ruleset).size < item.tools.length,
